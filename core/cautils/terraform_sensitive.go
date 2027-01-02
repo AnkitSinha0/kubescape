@@ -539,11 +539,11 @@ func markTerraformFields(converted any, val cty.Value, origin terraformOrigin) a
 	switch c := converted.(type) {
 	case map[string]any:
 		for key, elem := range elems.AsValueMap() {
-			c[key] = markTerraformFields(c[key], elem.WithMarks(marks), origin.part(key))
+			c[key] = markTerraformFields(c[key], elem.WithMarks(marks), origin.part(key, true))
 		}
 	case []any:
 		for i, elem := range elems.AsValueSlice() {
-			c[i] = markTerraformFields(c[i], elem.WithMarks(marks), origin.part(strconv.Itoa(i)))
+			c[i] = markTerraformFields(c[i], elem.WithMarks(marks), origin.part(strconv.Itoa(i), true))
 		}
 	default:
 		if origin.kind == terraformCertain || converted != nil && val.IsMarked() {

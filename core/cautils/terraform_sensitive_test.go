@@ -486,8 +486,8 @@ func TestTerraformOrigin_ConvertTwice(t *testing.T) {
 	certain := terraformOrigin{kind: terraformCertain}
 	origin := terraformOrigin{kind: terraformInParts, parts: map[string]terraformOrigin{"a": certain, "b": certain}}
 	converted := origin.convert(cty.Object(map[string]cty.Type{"b": cty.Number})).convert(cty.Map(cty.String))
-	assert.Equal(t, terraformOrigin{}, converted.part("a"))
-	assert.Equal(t, terraformOrigin{kind: terraformCertain, ty: cty.String}, converted.part("b"))
+	assert.Equal(t, terraformOrigin{}, converted.part("a", true))
+	assert.Equal(t, terraformOrigin{kind: terraformCertain, ty: cty.String}, converted.part("b", true))
 }
 
 // Which fields are sensitive must not tell whether a sensitive value is null.
@@ -601,7 +601,14 @@ func TestTerraformSensitiveFields_ForEachContent(t *testing.T) {
 		{`type = map(string)`, `merge({ a = null }, var.x)`, ``, `var.in.a`, hidden},
 		{``, `"b"`, ``, `{ (var.in) = var.null }.b`, text},
 		{``, `"b"`, ``, `{ (local.key) = var.null }.b`, text},
+		{``, `{ "" = var.x }`, ``, `var.in[""]`, hidden},
+		{``, `{ "" = var.x, b = "b" }`, `type = map(string)`, `var.in[""]`, text},
+		{``, `{ "" = var.x, b = "b" }`, `type = map(string)`, `var.in.b`, notHidden},
+		{`type = map(string)`, `var.x`, ``, `var.in[var.in == null ? "a" : "a"]`, text},
 		// Any other expression.
+		{``, `var.x`, ``, `{ "" = var.null }[var.in == null ? "" : ""]`, notHidden},
+		{``, `var.x`, ``, `{ "" = var.null, (var.in == null ? "" : "") = "b" }[""]`, notHidden},
+		{``, `var.x`, ``, `{ (var.in == null ? "" : "") = var.null }[""]`, notHidden},
 		{``, `true ? var.x : "none"`, ``, `var.in`, notHidden},
 		{``, `try(var.x, null)`, ``, `var.in`, notHidden},
 		{``, `"-${var.x}"`, ``, `var.in`, notHidden},
@@ -719,6 +726,11 @@ resource "kubernetes_config_map_v1" "merged" {
   metadata { name = each.key }
   data = { v = each.value }
 }
+resource "kubernetes_config_map_v1" "empty_key" {
+  for_each = { "" = var.null }
+  metadata { name = "web" }
+  data = { e = each.value }
+}
 resource "kubernetes_config_map_v1" "sensitive_key" {
   for_each = var.value
   metadata { name = "web" }
@@ -750,6 +762,7 @@ resource "kubernetes_config_map_v1" "sensitive_value" {
 		{Path: []any{"kind"}, Text: true, Null: true, NullOnly: true},
 		{Path: []any{"metadata", "name"}, Text: true, Null: true, NullOnly: true},
 		{Path: []any{"data", "v"}, Text: true, Null: true, NullOnly: true},
+		{Path: []any{"data", "e"}, Null: true, NullOnly: true},
 	}, fields)
 }
 

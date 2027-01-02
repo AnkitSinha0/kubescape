@@ -39,10 +39,13 @@ const (
 	terraformCertain
 )
 
-// part returns the origin of the part of o with this key or index.
-func (o terraformOrigin) part(name string) terraformOrigin {
+// part returns the origin of the part of o with this key or index. If it isn't known which
+// part that is, only a value that is sensitive as a whole has an origin for it.
+func (o terraformOrigin) part(name string, known bool) terraformOrigin {
 	ty := o.ty
 	switch {
+	case !known && o.kind != terraformCertain:
+		return terraformOrigin{}
 	case o.ty.IsCollectionType():
 		ty = o.ty.ElementType()
 	case o.ty.IsObjectType() && o.ty.HasAttribute(name):
@@ -52,7 +55,7 @@ func (o terraformOrigin) part(name string) terraformOrigin {
 	}
 	switch {
 	case o.from != nil:
-		return o.from.part(name).convert(ty)
+		return o.from.part(name, true).convert(ty)
 	case o.kind == terraformCertain:
 		return terraformOrigin{kind: terraformCertain, ty: ty}
 	}
@@ -143,26 +146,27 @@ func (c *terraformOrigins) bindElements(forEach hcl.Expression, ctx *hcl.EvalCon
 	}
 }
 
-// terraformPartName returns the name of the part that key selects, or "".
-func terraformPartName(key cty.Value) string {
+// terraformPartName returns the name of the part that key selects, which can be "", and
+// whether it is known.
+func terraformPartName(key cty.Value) (string, bool) {
 	if key.IsNull() || !key.IsKnown() || key.Type() == cty.Number && terraformNumberSize(key) > 1000 {
-		return "" // also for 1e500000000, which is too long as text
+		return "", false // also for 1e500000000, which is too long as text
 	}
 	name, err := convert.Convert(key, cty.String)
 	if err != nil {
-		return ""
+		return "", false
 	}
-	return name.AsString()
+	return name.AsString(), true
 }
 
-func terraformStepName(step hcl.Traverser) string {
+func terraformStepName(step hcl.Traverser) (string, bool) {
 	switch step := step.(type) {
 	case hcl.TraverseAttr:
-		return step.Name
+		return step.Name, true
 	case hcl.TraverseIndex:
 		return terraformPartName(step.Key)
 	}
-	return ""
+	return "", false
 }
 
 // isOpen reports whether nothing that the value of expr in ctx is made of is sensitive.
@@ -170,7 +174,7 @@ func (c *terraformOrigins) isOpen(expr hcl.Expression, ctx *hcl.EvalContext) boo
 	for _, traversal := range expr.Variables() {
 		root, name := traversal.RootName(), ""
 		if len(traversal) > 1 {
-			name = terraformStepName(traversal[1])
+			name, _ = terraformStepName(traversal[1])
 		}
 		_, definedIn := terraformScopeValue(ctx, root)
 		element, isElement := c.elements[definedIn]
@@ -217,9 +221,11 @@ func (c *terraformOrigins) reference(traversal hcl.Traversal, ctx *hcl.EvalConte
 	switch {
 	case len(steps) == 0:
 	case root == "var":
-		return c.vars[terraformStepName(steps[0])].follow(steps[1:])
+		name, _ := terraformStepName(steps[0])
+		return c.vars[name].follow(steps[1:])
 	case root == "local":
-		return c.local(terraformStepName(steps[0])).follow(steps[1:])
+		name, _ := terraformStepName(steps[0])
+		return c.local(name).follow(steps[1:])
 	}
 	return terraformOrigin{}
 }
@@ -248,8 +254,8 @@ func (c *terraformOrigins) of(expr hcl.Expression, ctx *hcl.EvalContext) terrafo
 	case *hclsyntax.ObjectConsExpr:
 		parts := make(map[string]terraformOrigin, len(e.Items))
 		for _, item := range e.Items {
-			name := c.nameOf(item.KeyExpr, ctx)
-			if name == "" {
+			name, known := c.nameOf(item.KeyExpr, ctx)
+			if !known {
 				return terraformOrigin{} // can replace any other item
 			}
 			parts[name] = c.of(item.ValueExpr, ctx)
@@ -265,11 +271,11 @@ func (c *terraformOrigins) of(expr hcl.Expression, ctx *hcl.EvalContext) terrafo
 	return terraformOrigin{}
 }
 
-// nameOf returns the name of the part that the value of key in ctx selects, or "" if it
-// isn't open.
-func (c *terraformOrigins) nameOf(key hcl.Expression, ctx *hcl.EvalContext) string {
+// nameOf returns the name of the part that the value of key in ctx selects. It isn't known
+// if the value isn't open.
+func (c *terraformOrigins) nameOf(key hcl.Expression, ctx *hcl.EvalContext) (string, bool) {
 	if !c.isOpen(key, ctx) {
-		return ""
+		return "", false
 	}
 	val, _ := key.Value(ctx)
 	return terraformPartName(val)
